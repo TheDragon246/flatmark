@@ -1,0 +1,23 @@
+[package]
+name = "flatmark"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A lightweight, fully self-contained offline markdown reader for Windows"
+repository = "https://github.com/TheDragon246/flatmark"
+
+[dependencies]
+eframe = { version = "0.30", default-features = false, features = ["glow", "default_fonts"] }
+egui_commonmark = { version = "0.19", features = ["better_syntax_highlighting"] }
+pulldown-cmark = "0.12"
+rfd = "0.15"
+
+[build-dependencies]
+winres = "0.1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
