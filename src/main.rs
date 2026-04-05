@@ -53,6 +53,317 @@ fn extract_toc(markdown: &str) -> Vec<TocEntry> {
     entries
 }
 
+/// Split markdown into blocks at paragraph boundaries (`\n\n`), respecting code fences.
+/// Returns `(byte_offset, block_text)` pairs where offset is relative to the input.
+fn split_blocks(text: &str) -> Vec<(usize, &str)> {
+    let mut blocks = Vec::new();
+    let mut start = 0;
+    let mut in_fence = false;
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        // Detect code fence at start of line
+        if i == 0 || bytes[i - 1] == b'\n' {
+            let rest = &text[i..];
+            if rest.starts_with("```") || rest.starts_with("~~~") {
+                in_fence = !in_fence;
+            }
+        }
+
+        // Detect paragraph break (\n\n) outside code fences
+        if !in_fence && bytes[i] == b'\n' && i + 1 < len && bytes[i + 1] == b'\n' {
+            if start <= i {
+                let block = &text[start..i + 1];
+                if !block.trim().is_empty() {
+                    blocks.push((start, block));
+                }
+            }
+            // Skip consecutive blank lines
+            i += 1;
+            while i < len && bytes[i] == b'\n' {
+                i += 1;
+            }
+            start = i;
+            continue;
+        }
+
+        i += 1;
+    }
+
+    // Remaining content
+    if start < len {
+        let block = &text[start..];
+        if !block.trim().is_empty() {
+            blocks.push((start, block));
+        }
+    }
+
+    if blocks.is_empty() && !text.trim().is_empty() {
+        blocks.push((0, text));
+    }
+
+    blocks
+}
+
+fn draw_highlight_rect(ui: &egui::Ui, rect: egui::Rect, dark_mode: bool) {
+    let bg = if dark_mode {
+        egui::Color32::from_rgba_unmultiplied(255, 200, 0, 40)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(255, 165, 0, 55)
+    };
+    ui.painter().rect_filled(rect, 2.0, bg);
+    let bar = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), rect.top()),
+        egui::pos2(rect.left() + 4.0, rect.bottom()),
+    );
+    let accent = if dark_mode {
+        egui::Color32::from_rgb(255, 200, 0)
+    } else {
+        egui::Color32::from_rgb(255, 140, 0)
+    };
+    ui.painter().rect_filled(bar, 0.0, accent);
+}
+
+/// Append text to a LayoutJob, splitting at match boundaries to add highlight background.
+fn append_with_highlight(
+    text: &mut String,
+    sections: &mut Vec<egui::text::LayoutSection>,
+    content: &str,
+    base_format: egui::TextFormat,
+    source_range: std::ops::Range<usize>,
+    match_range: &std::ops::Range<usize>,
+    highlight_bg: egui::Color32,
+) {
+    let start = text.len();
+    text.push_str(content);
+    let end = text.len();
+
+    if match_range.start < source_range.end && match_range.end > source_range.start {
+        let ov_start = match_range.start.max(source_range.start);
+        let ov_end = match_range.end.min(source_range.end);
+        let plain_hl_start = start + (ov_start - source_range.start).min(content.len());
+        let plain_hl_end = start + (ov_end - source_range.start).min(content.len());
+
+        if start < plain_hl_start {
+            sections.push(egui::text::LayoutSection {
+                leading_space: 0.0,
+                byte_range: start..plain_hl_start,
+                format: base_format.clone(),
+            });
+        }
+        let mut hl_fmt = base_format.clone();
+        hl_fmt.background = highlight_bg;
+        if plain_hl_start < plain_hl_end {
+            sections.push(egui::text::LayoutSection {
+                leading_space: 0.0,
+                byte_range: plain_hl_start..plain_hl_end,
+                format: hl_fmt,
+            });
+        }
+        if plain_hl_end < end {
+            sections.push(egui::text::LayoutSection {
+                leading_space: 0.0,
+                byte_range: plain_hl_end..end,
+                format: base_format,
+            });
+        }
+    } else {
+        sections.push(egui::text::LayoutSection {
+            leading_space: 0.0,
+            byte_range: start..end,
+            format: base_format,
+        });
+    }
+}
+
+/// Render a markdown block using egui LayoutJob with inline highlight on the match.
+/// Returns false if the block contains unsupported elements (tables, code blocks, lists)
+/// and the caller should fall back to CommonMarkViewer + block-level highlight.
+fn render_block_with_highlight(
+    ui: &mut egui::Ui,
+    block_text: &str,
+    match_pos: usize,
+    query_len: usize,
+    dark_mode: bool,
+) -> bool {
+    // Bail on elements that need CommonMarkViewer's complex rendering
+    let trimmed = block_text.trim_start();
+    if trimmed.starts_with('|') || trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        return false;
+    }
+
+    let text_color = ui.visuals().text_color();
+    let body_font = egui::TextStyle::Body.resolve(ui.style());
+    let heading_font = egui::TextStyle::Heading.resolve(ui.style());
+    let mono_font = egui::TextStyle::Monospace.resolve(ui.style());
+    let available_width = ui.available_width();
+    let highlight_bg = if dark_mode {
+        egui::Color32::from_rgba_unmultiplied(255, 200, 0, 100)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(255, 165, 0, 120)
+    };
+    let match_range = match_pos..match_pos + query_len;
+
+    let mut heading_level: u8 = 0;
+    let mut _is_strong = false;
+    let mut is_emphasis = false;
+    let mut elem_text = String::new();
+    let mut elem_sections: Vec<egui::text::LayoutSection> = Vec::new();
+
+    let parser = Parser::new_ext(block_text, Options::all()).into_offset_iter();
+
+    for (event, range) in parser {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                heading_level = match level {
+                    HeadingLevel::H1 => 1,
+                    HeadingLevel::H2 => 2,
+                    HeadingLevel::H3 => 3,
+                    HeadingLevel::H4 => 4,
+                    HeadingLevel::H5 => 5,
+                    HeadingLevel::H6 => 6,
+                };
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                if !elem_text.is_empty() {
+                    let job = egui::text::LayoutJob {
+                        text: std::mem::take(&mut elem_text),
+                        sections: std::mem::take(&mut elem_sections),
+                        wrap: egui::text::TextWrapping {
+                            max_width: available_width,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    };
+                    ui.label(job);
+                }
+                heading_level = 0;
+            }
+            Event::Start(Tag::Paragraph) => {}
+            Event::End(TagEnd::Paragraph) => {
+                if !elem_text.is_empty() {
+                    let job = egui::text::LayoutJob {
+                        text: std::mem::take(&mut elem_text),
+                        sections: std::mem::take(&mut elem_sections),
+                        wrap: egui::text::TextWrapping {
+                            max_width: available_width,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    };
+                    ui.label(job);
+                }
+            }
+            Event::Start(Tag::Strong) => _is_strong = true,
+            Event::End(TagEnd::Strong) => _is_strong = false,
+            Event::Start(Tag::Emphasis) => is_emphasis = true,
+            Event::End(TagEnd::Emphasis) => is_emphasis = false,
+            // Bail on complex block elements
+            Event::Start(
+                Tag::Table(_) | Tag::CodeBlock(_) | Tag::BlockQuote(_) | Tag::List(_),
+            ) => return false,
+            Event::Text(t) => {
+                let font = if heading_level > 0 {
+                    let scale = match heading_level {
+                        1 => 1.0,
+                        2 => 0.8,
+                        3 => 0.65,
+                        _ => 0.55,
+                    };
+                    egui::FontId::new(
+                        heading_font.size * scale,
+                        heading_font.family.clone(),
+                    )
+                } else {
+                    body_font.clone()
+                };
+                let fmt = egui::TextFormat {
+                    font_id: font,
+                    color: text_color,
+                    italics: is_emphasis,
+                    ..Default::default()
+                };
+                append_with_highlight(
+                    &mut elem_text,
+                    &mut elem_sections,
+                    &t,
+                    fmt,
+                    range.clone(),
+                    &match_range,
+                    highlight_bg,
+                );
+            }
+            Event::Code(c) => {
+                // range includes backticks; find where content actually starts
+                let src = &block_text[range.start..range.end];
+                let content_off = src.find(c.as_ref()).unwrap_or(0);
+                let content_range =
+                    (range.start + content_off)..(range.start + content_off + c.len());
+                let fmt = egui::TextFormat {
+                    font_id: mono_font.clone(),
+                    color: text_color,
+                    background: egui::Color32::from_gray(if dark_mode { 50 } else { 230 }),
+                    ..Default::default()
+                };
+                append_with_highlight(
+                    &mut elem_text,
+                    &mut elem_sections,
+                    &c,
+                    fmt,
+                    content_range,
+                    &match_range,
+                    highlight_bg,
+                );
+            }
+            Event::SoftBreak => {
+                let start = elem_text.len();
+                elem_text.push(' ');
+                elem_sections.push(egui::text::LayoutSection {
+                    leading_space: 0.0,
+                    byte_range: start..elem_text.len(),
+                    format: egui::TextFormat {
+                        font_id: body_font.clone(),
+                        color: text_color,
+                        ..Default::default()
+                    },
+                });
+            }
+            Event::HardBreak => {
+                let start = elem_text.len();
+                elem_text.push('\n');
+                elem_sections.push(egui::text::LayoutSection {
+                    leading_space: 0.0,
+                    byte_range: start..elem_text.len(),
+                    format: egui::TextFormat {
+                        font_id: body_font.clone(),
+                        color: text_color,
+                        ..Default::default()
+                    },
+                });
+            }
+            _ => {}
+        }
+    }
+
+    // Flush remaining
+    if !elem_text.is_empty() {
+        let job = egui::text::LayoutJob {
+            text: elem_text,
+            sections: elem_sections,
+            wrap: egui::text::TextWrapping {
+                max_width: available_width,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        ui.label(job);
+    }
+
+    true
+}
+
 // --- Math preprocessing: LaTeX → Unicode approximation ---
 
 fn to_superscript(c: char) -> Option<char> {
@@ -3119,9 +3430,50 @@ impl eframe::App for MarkdownReaderApp {
                     scroll_area = scroll_area.vertical_scroll_offset(target);
                 }
 
+                let highlight_offset: Option<usize> = if !self.search_matches.is_empty() {
+                    Some(self.search_matches[self.current_match])
+                } else {
+                    None
+                };
+                let dark_mode = self.dark_mode;
+                let query = self.search_query.clone();
+
                 let output = scroll_area.show(ui, |ui| {
                     ui.add_space(8.0);
-                    CommonMarkViewer::new().show(ui, &mut self.cache, &self.markdown_content);
+
+                    let blocks = split_blocks(&self.markdown_content);
+                    for (j, &(block_offset, block_text)) in blocks.iter().enumerate() {
+                        let is_match = highlight_offset.is_some_and(|off| {
+                            off >= block_offset && off < block_offset + block_text.len()
+                        });
+
+                        if is_match {
+                            let match_off = highlight_offset.unwrap();
+                            let rendered = ui.push_id(j, |ui| {
+                                render_block_with_highlight(
+                                    ui,
+                                    block_text,
+                                    match_off - block_offset,
+                                    query.len(),
+                                    dark_mode,
+                                )
+                            });
+                            if !rendered.inner {
+                                // Fallback for tables/code blocks: CommonMarkViewer + block highlight
+                                let resp = ui.push_id(format!("{}_fb", j), |ui| {
+                                    CommonMarkViewer::new()
+                                        .show(ui, &mut self.cache, block_text);
+                                });
+                                draw_highlight_rect(ui, resp.response.rect, dark_mode);
+                            }
+                        } else {
+                            ui.push_id(j, |ui| {
+                                CommonMarkViewer::new()
+                                    .show(ui, &mut self.cache, block_text);
+                            });
+                        }
+                    }
+
                     ui.add_space(40.0);
                 });
                 self.last_content_height = output.content_size.y;
@@ -3146,6 +3498,15 @@ impl eframe::App for MarkdownReaderApp {
                     scroll_area = scroll_area.vertical_scroll_offset(self.section_offsets[idx]);
                 }
 
+                let highlight_offset: Option<usize> = if !self.search_matches.is_empty() {
+                    Some(self.search_matches[self.current_match])
+                } else {
+                    None
+                };
+                let dark_mode = self.dark_mode;
+                let content_len = self.markdown_content.len();
+                let query = self.search_query.clone();
+
                 let output = scroll_area.show(ui, |ui| {
                     ui.add_space(8.0);
 
@@ -3153,25 +3514,93 @@ impl eframe::App for MarkdownReaderApp {
                     if offsets[0] > 0 {
                         let preamble = &self.markdown_content[..offsets[0]];
                         if !preamble.trim().is_empty() {
-                            ui.push_id("section_pre", |ui| {
-                                CommonMarkViewer::new().show(ui, &mut self.cache, preamble);
-                            });
+                            let blocks = split_blocks(preamble);
+                            for (j, &(block_offset, block_text)) in blocks.iter().enumerate() {
+                                let is_match = highlight_offset.is_some_and(|off| {
+                                    off >= block_offset
+                                        && off < block_offset + block_text.len()
+                                });
+                                if is_match {
+                                    let match_off = highlight_offset.unwrap();
+                                    let rendered = ui.push_id(format!("pre_b{}", j), |ui| {
+                                        render_block_with_highlight(
+                                            ui,
+                                            block_text,
+                                            match_off - block_offset,
+                                            query.len(),
+                                            dark_mode,
+                                        )
+                                    });
+                                    if !rendered.inner {
+                                        let resp =
+                                            ui.push_id(format!("pre_b{}_fb", j), |ui| {
+                                                CommonMarkViewer::new()
+                                                    .show(ui, &mut self.cache, block_text);
+                                            });
+                                        draw_highlight_rect(
+                                            ui,
+                                            resp.response.rect,
+                                            dark_mode,
+                                        );
+                                    }
+                                } else {
+                                    ui.push_id(format!("pre_b{}", j), |ui| {
+                                        CommonMarkViewer::new()
+                                            .show(ui, &mut self.cache, block_text);
+                                    });
+                                }
+                            }
                         }
                     }
 
-                    // Each heading section — collect rects for offset tracking
+                    // Each heading section — split into blocks for accurate highlighting
                     let mut section_rects = Vec::with_capacity(offsets.len());
                     for i in 0..offsets.len() {
-                        let start = offsets[i];
-                        let end = if i + 1 < offsets.len() {
+                        let sec_start = offsets[i];
+                        let sec_end = if i + 1 < offsets.len() {
                             offsets[i + 1]
                         } else {
-                            self.markdown_content.len()
+                            content_len
                         };
-                        let section = &self.markdown_content[start..end];
+                        let section = &self.markdown_content[sec_start..sec_end];
 
                         let response = ui.push_id(format!("section_{}", i), |ui| {
-                            CommonMarkViewer::new().show(ui, &mut self.cache, section);
+                            let blocks = split_blocks(section);
+                            for (j, &(block_offset, block_text)) in blocks.iter().enumerate() {
+                                let abs_start = sec_start + block_offset;
+                                let is_match = highlight_offset.is_some_and(|off| {
+                                    off >= abs_start
+                                        && off < abs_start + block_text.len()
+                                });
+                                if is_match {
+                                    let match_off = highlight_offset.unwrap();
+                                    let rendered = ui.push_id(j, |ui| {
+                                        render_block_with_highlight(
+                                            ui,
+                                            block_text,
+                                            match_off - abs_start,
+                                            query.len(),
+                                            dark_mode,
+                                        )
+                                    });
+                                    if !rendered.inner {
+                                        let resp = ui.push_id(format!("{}_fb", j), |ui| {
+                                            CommonMarkViewer::new()
+                                                .show(ui, &mut self.cache, block_text);
+                                        });
+                                        draw_highlight_rect(
+                                            ui,
+                                            resp.response.rect,
+                                            dark_mode,
+                                        );
+                                    }
+                                } else {
+                                    ui.push_id(j, |ui| {
+                                        CommonMarkViewer::new()
+                                            .show(ui, &mut self.cache, block_text);
+                                    });
+                                }
+                            }
                         });
 
                         section_rects.push(response.response.rect);
