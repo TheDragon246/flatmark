@@ -1,1 +1,9 @@
 /target
+
+# Dev scripts and source data (used to generate symbol table, not needed to build)
+build_symbols.ps1
+patch_main.ps1
+patch_symbols.ps1
+julia_latex_symbols.jl
+unicode-math-table.tex
+test_math.md
