@@ -22,6 +22,13 @@ fn heading_level_to_u8(level: HeadingLevel) -> u8 {
     }
 }
 
+/// Search highlight state passed to block rendering.
+struct HighlightState<'a> {
+    offset: Option<usize>,
+    query: &'a str,
+    dark_mode: bool,
+}
+
 /// Render a block, using LayoutJob with highlighting for the match block,
 /// or CommonMarkViewer for non-match blocks.
 fn render_block(
@@ -29,31 +36,30 @@ fn render_block(
     id: impl std::hash::Hash,
     block_text: &str,
     cache: &mut CommonMarkCache,
-    highlight_offset: Option<usize>,
     block_abs_start: usize,
-    query: &str,
-    dark_mode: bool,
+    hl: &HighlightState<'_>,
 ) {
     let block_abs_end = block_abs_start + block_text.len();
-    let is_match = highlight_offset
+    let is_match = hl
+        .offset
         .is_some_and(|off| off >= block_abs_start && off < block_abs_end);
 
     if is_match {
-        let match_off = highlight_offset.unwrap();
+        let match_off = hl.offset.unwrap();
         let rendered = ui.push_id(id, |ui| {
             render_block_with_highlight(
                 ui,
                 block_text,
                 match_off - block_abs_start,
-                query.len(),
-                dark_mode,
+                hl.query.len(),
+                hl.dark_mode,
             )
         });
         if !rendered.inner {
             let resp = ui.push_id("fb", |ui| {
                 CommonMarkViewer::new().show(ui, cache, block_text);
             });
-            draw_highlight_rect(ui, resp.response.rect, dark_mode);
+            draw_highlight_rect(ui, resp.response.rect, hl.dark_mode);
         }
     } else {
         ui.push_id(id, |ui| {
@@ -290,9 +296,9 @@ fn render_block_with_highlight(
             Event::Start(Tag::Emphasis) => is_emphasis = true,
             Event::End(TagEnd::Emphasis) => is_emphasis = false,
             // Bail on complex block elements
-            Event::Start(
-                Tag::Table(_) | Tag::CodeBlock(_) | Tag::BlockQuote(_) | Tag::List(_),
-            ) => return false,
+            Event::Start(Tag::Table(_) | Tag::CodeBlock(_) | Tag::BlockQuote(_) | Tag::List(_)) => {
+                return false;
+            }
             Event::Text(t) => {
                 let font = if heading_level > 0 {
                     let scale = match heading_level {
@@ -301,10 +307,7 @@ fn render_block_with_highlight(
                         3 => 0.65,
                         _ => 0.55,
                     };
-                    egui::FontId::new(
-                        heading_font.size * scale,
-                        heading_font.family.clone(),
-                    )
+                    egui::FontId::new(heading_font.size * scale, heading_font.family.clone())
                 } else {
                     body_font.clone()
                 };
@@ -3446,23 +3449,22 @@ impl eframe::App for MarkdownReaderApp {
                     scroll_area = scroll_area.vertical_scroll_offset(target);
                 }
 
-                let highlight_offset: Option<usize> = if !self.search_matches.is_empty() {
-                    Some(self.search_matches[self.current_match])
-                } else {
-                    None
+                let hl = HighlightState {
+                    offset: if self.search_matches.is_empty() {
+                        None
+                    } else {
+                        Some(self.search_matches[self.current_match])
+                    },
+                    query: &self.search_query,
+                    dark_mode: self.dark_mode,
                 };
-                let dark_mode = self.dark_mode;
-                let query = self.search_query.clone();
 
                 let output = scroll_area.show(ui, |ui| {
                     ui.add_space(8.0);
 
                     let blocks = split_blocks(&self.markdown_content);
                     for (j, &(block_offset, block_text)) in blocks.iter().enumerate() {
-                        render_block(
-                            ui, j, block_text, &mut self.cache,
-                            highlight_offset, block_offset, &query, dark_mode,
-                        );
+                        render_block(ui, j, block_text, &mut self.cache, block_offset, &hl);
                     }
 
                     ui.add_space(40.0);
@@ -3489,14 +3491,16 @@ impl eframe::App for MarkdownReaderApp {
                     scroll_area = scroll_area.vertical_scroll_offset(self.section_offsets[idx]);
                 }
 
-                let highlight_offset: Option<usize> = if !self.search_matches.is_empty() {
-                    Some(self.search_matches[self.current_match])
-                } else {
-                    None
+                let hl = HighlightState {
+                    offset: if self.search_matches.is_empty() {
+                        None
+                    } else {
+                        Some(self.search_matches[self.current_match])
+                    },
+                    query: &self.search_query,
+                    dark_mode: self.dark_mode,
                 };
-                let dark_mode = self.dark_mode;
                 let content_len = self.markdown_content.len();
-                let query = self.search_query.clone();
 
                 let output = scroll_area.show(ui, |ui| {
                     ui.add_space(8.0);
@@ -3508,9 +3512,12 @@ impl eframe::App for MarkdownReaderApp {
                             let blocks = split_blocks(preamble);
                             for (j, &(block_offset, block_text)) in blocks.iter().enumerate() {
                                 render_block(
-                                    ui, format!("pre_b{}", j), block_text,
-                                    &mut self.cache, highlight_offset,
-                                    block_offset, &query, dark_mode,
+                                    ui,
+                                    format!("pre_b{}", j),
+                                    block_text,
+                                    &mut self.cache,
+                                    block_offset,
+                                    &hl,
                                 );
                             }
                         }
@@ -3531,9 +3538,12 @@ impl eframe::App for MarkdownReaderApp {
                             let blocks = split_blocks(section);
                             for (j, &(block_offset, block_text)) in blocks.iter().enumerate() {
                                 render_block(
-                                    ui, j, block_text, &mut self.cache,
-                                    highlight_offset, sec_start + block_offset,
-                                    &query, dark_mode,
+                                    ui,
+                                    j,
+                                    block_text,
+                                    &mut self.cache,
+                                    sec_start + block_offset,
+                                    &hl,
                                 );
                             }
                         });
