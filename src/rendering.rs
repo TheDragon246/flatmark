@@ -1,7 +1,7 @@
+use crate::toc::heading_level_to_u8;
 use eframe::egui;
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use crate::toc::heading_level_to_u8;
 
 /// Search highlight state passed to block rendering.
 pub struct HighlightState<'a> {
@@ -294,8 +294,13 @@ mod tests {
         let fmt = make_format();
         let match_range = 100..105;
         append_with_highlight(
-            &mut text, &mut sections, "hello", fmt,
-            0..5, &match_range, egui::Color32::YELLOW,
+            &mut text,
+            &mut sections,
+            "hello",
+            fmt,
+            0..5,
+            &match_range,
+            egui::Color32::YELLOW,
         );
         assert_eq!(text, "hello");
         assert_eq!(sections.len(), 1);
@@ -309,8 +314,13 @@ mod tests {
         let fmt = make_format();
         let match_range = 0..5;
         append_with_highlight(
-            &mut text, &mut sections, "hello", fmt,
-            0..5, &match_range, egui::Color32::YELLOW,
+            &mut text,
+            &mut sections,
+            "hello",
+            fmt,
+            0..5,
+            &match_range,
+            egui::Color32::YELLOW,
         );
         assert_eq!(text, "hello");
         assert_eq!(sections.len(), 1);
@@ -324,8 +334,13 @@ mod tests {
         let fmt = make_format();
         let match_range = 2..4;
         append_with_highlight(
-            &mut text, &mut sections, "hello", fmt,
-            0..5, &match_range, egui::Color32::YELLOW,
+            &mut text,
+            &mut sections,
+            "hello",
+            fmt,
+            0..5,
+            &match_range,
+            egui::Color32::YELLOW,
         );
         assert_eq!(text, "hello");
         assert_eq!(sections.len(), 3);

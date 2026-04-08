@@ -1,3 +1,4 @@
+#[derive(Default)]
 pub struct SearchState {
     pub query: String,
     pub visible: bool,
@@ -5,19 +6,6 @@ pub struct SearchState {
     pub current_match: usize,
     pub attempted: bool,
     cached_lowercase: String,
-}
-
-impl Default for SearchState {
-    fn default() -> Self {
-        Self {
-            query: String::new(),
-            visible: false,
-            matches: Vec::new(),
-            current_match: 0,
-            attempted: false,
-            cached_lowercase: String::new(),
-        }
-    }
 }
 
 impl SearchState {

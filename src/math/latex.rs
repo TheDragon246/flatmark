@@ -1,5 +1,5 @@
-use super::symbols::SYMBOL_TABLE;
 use super::scripts::process_scripts;
+use super::symbols::SYMBOL_TABLE;
 
 pub fn find_matching_brace(s: &str, open_pos: usize) -> Option<usize> {
     let bytes = s.as_bytes();
