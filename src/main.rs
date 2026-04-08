@@ -11,6 +11,7 @@ use eframe::egui;
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::path::PathBuf;
+use crate::math::process_scripts;
 
 struct TocEntry {
     title: String,
@@ -390,66 +391,6 @@ fn render_block_with_highlight(
     true
 }
 
-// --- Math preprocessing: LaTeX → Unicode approximation ---
-
-fn to_superscript(c: char) -> Option<char> {
-    // Only characters confirmed present in STIX Two Math's cmap.
-    // Digits from Superscripts block, select letters from Spacing Modifier
-    // Letters block, operators from Superscripts block.
-    match c {
-        '0' => Some('⁰'),
-        '1' => Some('¹'),
-        '2' => Some('²'),
-        '3' => Some('³'),
-        '4' => Some('⁴'),
-        '5' => Some('⁵'),
-        '6' => Some('⁶'),
-        '7' => Some('⁷'),
-        '8' => Some('⁸'),
-        '9' => Some('⁹'),
-        'h' => Some('ʰ'),
-        'i' => Some('ⁱ'),
-        'j' => Some('ʲ'),
-        'l' => Some('ˡ'),
-        'n' => Some('ⁿ'),
-        'r' => Some('ʳ'),
-        's' => Some('ˢ'),
-        'w' => Some('ʷ'),
-        'x' => Some('ˣ'),
-        'y' => Some('ʸ'),
-        '+' => Some('⁺'),
-        '-' => Some('⁻'),
-        '=' => Some('⁼'),
-        '(' => Some('⁽'),
-        ')' => Some('⁾'),
-        _ => None,
-    }
-}
-
-fn to_subscript(c: char) -> Option<char> {
-    // Only characters confirmed present in STIX Two Math's cmap.
-    // Digits and operators from the Superscripts and Subscripts block.
-    // Subscript letters (ₐₑₒₓ etc.) are NOT in STIX Two Math.
-    match c {
-        '0' => Some('₀'),
-        '1' => Some('₁'),
-        '2' => Some('₂'),
-        '3' => Some('₃'),
-        '4' => Some('₄'),
-        '5' => Some('₅'),
-        '6' => Some('₆'),
-        '7' => Some('₇'),
-        '8' => Some('₈'),
-        '9' => Some('₉'),
-        '+' => Some('₊'),
-        '-' => Some('₋'),
-        '=' => Some('₌'),
-        '(' => Some('₍'),
-        ')' => Some('₎'),
-        _ => None,
-    }
-}
-
 /// Find the position of the closing `}` that matches the `{` at `open_pos`.
 fn find_matching_brace(s: &str, open_pos: usize) -> Option<usize> {
     let bytes = s.as_bytes();
@@ -467,69 +408,6 @@ fn find_matching_brace(s: &str, open_pos: usize) -> Option<usize> {
         i += 1;
     }
     if depth == 0 { Some(i - 1) } else { None }
-}
-
-/// Process `^{...}` / `^x` superscripts and `_{...}` / `_x` subscripts.
-fn process_scripts(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let mut result = String::new();
-    let mut i = 0;
-
-    while i < chars.len() {
-        if (chars[i] == '^' || chars[i] == '_') && i + 1 < chars.len() {
-            let conv: fn(char) -> Option<char> = if chars[i] == '^' {
-                to_superscript
-            } else {
-                to_subscript
-            };
-
-            if chars[i + 1] == '{' {
-                // ^{...} or _{...}
-                let mut j = i + 2;
-                let mut depth = 1u32;
-                while j < chars.len() && depth > 0 {
-                    match chars[j] {
-                        '{' => depth += 1,
-                        '}' => depth -= 1,
-                        _ => {}
-                    }
-                    if depth > 0 {
-                        j += 1;
-                    }
-                }
-                // All-or-nothing: convert ALL chars or fall back to ^(content)/_(content)
-                let content: String = chars[(i + 2)..j].iter().collect();
-                let converted: Option<String> = content.chars().map(conv).collect();
-                if let Some(sup) = converted {
-                    result.push_str(&sup);
-                } else {
-                    // Readable fallback: ^(content) or _(content)
-                    result.push(chars[i]); // ^ or _
-                    if content.chars().count() > 1 {
-                        result.push('(');
-                        result.push_str(&content);
-                        result.push(')');
-                    } else {
-                        result.push_str(&content);
-                    }
-                }
-                i = j + 1; // skip past closing }
-            } else {
-                // ^x or _x — single character
-                if let Some(sc) = conv(chars[i + 1]) {
-                    result.push(sc);
-                } else {
-                    result.push(chars[i]);
-                    result.push(chars[i + 1]);
-                }
-                i += 2;
-            }
-        } else {
-            result.push(chars[i]);
-            i += 1;
-        }
-    }
-    result
 }
 
 /// Convert a single LaTeX math expression to a unicode approximation.
