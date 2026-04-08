@@ -9,26 +9,10 @@ mod ui;
 
 use eframe::egui;
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::path::PathBuf;
 use crate::math::preprocess_math;
-
-struct TocEntry {
-    title: String,
-    level: u8,
-    byte_offset: usize,
-}
-
-fn heading_level_to_u8(level: HeadingLevel) -> u8 {
-    match level {
-        HeadingLevel::H1 => 1,
-        HeadingLevel::H2 => 2,
-        HeadingLevel::H3 => 3,
-        HeadingLevel::H4 => 4,
-        HeadingLevel::H5 => 5,
-        HeadingLevel::H6 => 6,
-    }
-}
+use crate::toc::{TocEntry, extract_toc, heading_level_to_u8, split_blocks};
 
 /// Search highlight state passed to block rendering.
 struct HighlightState<'a> {
@@ -74,95 +58,6 @@ fn render_block(
             CommonMarkViewer::new().show(ui, cache, block_text);
         });
     }
-}
-
-fn extract_toc(markdown: &str) -> Vec<TocEntry> {
-    let parser = Parser::new_ext(markdown, Options::all()).into_offset_iter();
-    let mut entries = Vec::new();
-    let mut in_heading = false;
-    let mut current_level = 0u8;
-    let mut current_title = String::new();
-    let mut current_offset = 0usize;
-
-    for (event, range) in parser {
-        match event {
-            Event::Start(Tag::Heading { level, .. }) => {
-                in_heading = true;
-                current_offset = range.start;
-                current_level = heading_level_to_u8(level);
-                current_title.clear();
-            }
-            Event::End(TagEnd::Heading(_)) => {
-                in_heading = false;
-                if !current_title.is_empty() {
-                    entries.push(TocEntry {
-                        title: current_title.clone(),
-                        level: current_level,
-                        byte_offset: current_offset,
-                    });
-                }
-            }
-            Event::Text(text) | Event::Code(text) if in_heading => {
-                current_title.push_str(&text);
-            }
-            _ => {}
-        }
-    }
-    entries
-}
-
-/// Split markdown into blocks at paragraph boundaries (`\n\n`), respecting code fences.
-/// Returns `(byte_offset, block_text)` pairs where offset is relative to the input.
-fn split_blocks(text: &str) -> Vec<(usize, &str)> {
-    let mut blocks = Vec::new();
-    let mut start = 0;
-    let mut in_fence = false;
-    let bytes = text.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-
-    while i < len {
-        // Detect code fence at start of line
-        if i == 0 || bytes[i - 1] == b'\n' {
-            let rest = &text[i..];
-            if rest.starts_with("```") || rest.starts_with("~~~") {
-                in_fence = !in_fence;
-            }
-        }
-
-        // Detect paragraph break (\n\n) outside code fences
-        if !in_fence && bytes[i] == b'\n' && i + 1 < len && bytes[i + 1] == b'\n' {
-            if start <= i {
-                let block = &text[start..i + 1];
-                if !block.trim().is_empty() {
-                    blocks.push((start, block));
-                }
-            }
-            // Skip consecutive blank lines
-            i += 1;
-            while i < len && bytes[i] == b'\n' {
-                i += 1;
-            }
-            start = i;
-            continue;
-        }
-
-        i += 1;
-    }
-
-    // Remaining content
-    if start < len {
-        let block = &text[start..];
-        if !block.trim().is_empty() {
-            blocks.push((start, block));
-        }
-    }
-
-    if blocks.is_empty() && !text.trim().is_empty() {
-        blocks.push((0, text));
-    }
-
-    blocks
 }
 
 fn draw_highlight_rect(ui: &egui::Ui, rect: egui::Rect, dark_mode: bool) {
