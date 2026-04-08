@@ -329,11 +329,7 @@ struct MarkdownReaderApp {
     cache: CommonMarkCache,
     dark_mode: bool,
     math_enabled: bool,
-    search_query: String,
-    search_visible: bool,
-    search_matches: Vec<usize>,
-    current_match: usize,
-    search_attempted: bool,
+    search: crate::search::SearchState,
     zoom_level: f32,
     toc: Vec<TocEntry>,
     toc_visible: bool,
@@ -379,11 +375,7 @@ impl MarkdownReaderApp {
             cache: CommonMarkCache::default(),
             dark_mode,
             math_enabled: true,
-            search_query: String::new(),
-            search_visible: false,
-            search_matches: Vec::new(),
-            current_match: 0,
-            search_attempted: false,
+            search: crate::search::SearchState::default(),
             zoom_level: 1.5,
             toc: Vec::new(),
             toc_visible: true,
@@ -406,7 +398,8 @@ impl MarkdownReaderApp {
                 self.toc = extract_toc(&self.markdown_content);
                 self.current_file = Some(path.clone());
                 self.cache = CommonMarkCache::default();
-                self.clear_search();
+                self.search.invalidate_cache(&self.markdown_content);
+                self.search.clear();
                 self.section_offsets.clear();
                 self.scroll_to_byte_offset = None;
             }
@@ -425,27 +418,6 @@ impl MarkdownReaderApp {
             .pick_file()
         {
             self.open_file(&path);
-        }
-    }
-
-    fn clear_search(&mut self) {
-        self.search_matches.clear();
-        self.current_match = 0;
-        self.search_attempted = false;
-    }
-
-    fn update_search(&mut self) {
-        self.search_matches.clear();
-        self.current_match = 0;
-        if self.search_query.is_empty() {
-            return;
-        }
-        let query_lower = self.search_query.to_lowercase();
-        let content_lower = self.markdown_content.to_lowercase();
-        let mut start = 0;
-        while let Some(pos) = content_lower[start..].find(&query_lower) {
-            self.search_matches.push(start + pos);
-            start += pos + query_lower.len();
         }
     }
 
@@ -488,9 +460,9 @@ impl eframe::App for MarkdownReaderApp {
                 open_file = true;
             }
             if i.modifiers.ctrl && i.key_pressed(egui::Key::F) {
-                self.search_visible = !self.search_visible;
-                if !self.search_visible {
-                    self.clear_search();
+                self.search.visible = !self.search.visible;
+                if !self.search.visible {
+                    self.search.clear();
                 }
             }
             if i.modifiers.ctrl && i.key_pressed(egui::Key::D) {
@@ -501,9 +473,9 @@ impl eframe::App for MarkdownReaderApp {
                     egui::Visuals::light()
                 });
             }
-            if i.key_pressed(egui::Key::Escape) && self.search_visible {
-                self.search_visible = false;
-                self.clear_search();
+            if i.key_pressed(egui::Key::Escape) && self.search.visible {
+                self.search.visible = false;
+                self.search.clear();
             }
             // ToC toggle
             if i.modifiers.ctrl && i.key_pressed(egui::Key::T) {
@@ -516,6 +488,7 @@ impl eframe::App for MarkdownReaderApp {
                 } else {
                     self.raw_content.clone()
                 };
+                self.search.invalidate_cache(&self.markdown_content);
                 self.toc = extract_toc(&self.markdown_content);
                 self.cache = CommonMarkCache::default();
                 self.section_offsets.clear();
@@ -611,6 +584,7 @@ impl eframe::App for MarkdownReaderApp {
                     } else {
                         self.raw_content.clone()
                     };
+                    self.search.invalidate_cache(&self.markdown_content);
                     self.toc = extract_toc(&self.markdown_content);
                     self.cache = CommonMarkCache::default();
                     self.section_offsets.clear();
@@ -618,7 +592,7 @@ impl eframe::App for MarkdownReaderApp {
 
                 ui.separator();
 
-                let search_label = if self.search_visible {
+                let search_label = if self.search.visible {
                     "Hide Search"
                 } else {
                     "Search"
@@ -627,83 +601,83 @@ impl eframe::App for MarkdownReaderApp {
                     .add(egui::Button::new(search_label).shortcut_text("Ctrl+F"))
                     .clicked()
                 {
-                    self.search_visible = !self.search_visible;
-                    if !self.search_visible {
-                        self.clear_search();
+                    self.search.visible = !self.search.visible;
+                    if !self.search.visible {
+                        self.search.clear();
                     }
                 }
             });
         });
 
         // Search bar
-        if self.search_visible {
+        if self.search.visible {
             egui::TopBottomPanel::top("search_bar").show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Find:");
-                    let response = ui.text_edit_singleline(&mut self.search_query);
+                    let response = ui.text_edit_singleline(&mut self.search.query);
 
                     // Clear matches when query text changes so Enter re-searches
                     if response.changed() {
-                        self.clear_search();
+                        self.search.clear();
                     }
 
                     // Enter: first press searches, subsequent presses advance
                     let enter_pressed =
                         response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if enter_pressed {
-                        if self.search_matches.is_empty() {
-                            self.update_search();
-                            self.search_attempted = true;
+                        if self.search.matches.is_empty() {
+                            self.search.update();
+                            self.search.attempted = true;
                         } else {
-                            self.current_match =
-                                (self.current_match + 1) % self.search_matches.len();
+                            self.search.current_match =
+                                (self.search.current_match + 1) % self.search.matches.len();
                         }
                         self.scroll_to_byte_offset =
-                            self.search_matches.get(self.current_match).copied();
+                            self.search.matches.get(self.search.current_match).copied();
                         response.request_focus();
                     }
 
                     // Go button: always triggers fresh search
                     if ui.button("Go").clicked() {
-                        self.update_search();
-                        self.search_attempted = true;
+                        self.search.update();
+                        self.search.attempted = true;
                         self.scroll_to_byte_offset =
-                            self.search_matches.get(self.current_match).copied();
+                            self.search.matches.get(self.search.current_match).copied();
                     }
 
-                    if !self.search_matches.is_empty() {
+                    if !self.search.matches.is_empty() {
                         ui.label(format!(
                             "{}/{}",
-                            self.current_match + 1,
-                            self.search_matches.len()
+                            self.search.current_match + 1,
+                            self.search.matches.len()
                         ));
 
                         if ui.button("Prev").clicked() {
-                            if self.current_match == 0 {
-                                self.current_match = self.search_matches.len() - 1;
+                            if self.search.current_match == 0 {
+                                self.search.current_match = self.search.matches.len() - 1;
                             } else {
-                                self.current_match -= 1;
+                                self.search.current_match -= 1;
                             }
                             self.scroll_to_byte_offset =
-                                self.search_matches.get(self.current_match).copied();
+                                self.search.matches.get(self.search.current_match).copied();
                         }
                         if ui.button("Next").clicked() {
-                            self.current_match =
-                                (self.current_match + 1) % self.search_matches.len();
+                            self.search.current_match =
+                                (self.search.current_match + 1) % self.search.matches.len();
                             self.scroll_to_byte_offset =
-                                self.search_matches.get(self.current_match).copied();
+                                self.search.matches.get(self.search.current_match).copied();
                         }
-                    } else if self.search_attempted {
+                    } else if self.search.attempted {
                         ui.label("No matches");
                     }
 
                     // Context snippet around current match
-                    if !self.search_matches.is_empty() {
-                        let pos = self.search_matches[self.current_match];
+                    if !self.search.matches.is_empty() {
+                        let pos = self.search.matches[self.search.current_match];
                         let content = &self.markdown_content;
                         let start = content.floor_char_boundary(pos.saturating_sub(25));
                         let end = content.ceil_char_boundary(
-                            (pos + self.search_query.len() + 25).min(content.len()),
+                            (pos + self.search.query.len() + 25).min(content.len()),
                         );
                         let snippet = content[start..end].replace('\n', " ");
                         let prefix = if start > 0 { "..." } else { "" };
@@ -783,12 +757,12 @@ impl eframe::App for MarkdownReaderApp {
                 }
 
                 let hl = HighlightState {
-                    offset: if self.search_matches.is_empty() {
+                    offset: if self.search.matches.is_empty() {
                         None
                     } else {
-                        Some(self.search_matches[self.current_match])
+                        Some(self.search.matches[self.search.current_match])
                     },
-                    query: &self.search_query,
+                    query: &self.search.query,
                     dark_mode: self.dark_mode,
                 };
 
@@ -825,12 +799,12 @@ impl eframe::App for MarkdownReaderApp {
                 }
 
                 let hl = HighlightState {
-                    offset: if self.search_matches.is_empty() {
+                    offset: if self.search.matches.is_empty() {
                         None
                     } else {
-                        Some(self.search_matches[self.current_match])
+                        Some(self.search.matches[self.search.current_match])
                     },
-                    query: &self.search_query,
+                    query: &self.search.query,
                     dark_mode: self.dark_mode,
                 };
                 let content_len = self.markdown_content.len();
