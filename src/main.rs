@@ -1,5 +1,12 @@
 #![windows_subsystem = "windows"]
 
+mod app;
+mod math;
+mod rendering;
+mod search;
+mod toc;
+mod ui;
+
 use eframe::egui;
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
