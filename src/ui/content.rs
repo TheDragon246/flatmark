@@ -23,7 +23,8 @@ impl MarkdownReaderApp {
     }
 
     fn show_content_no_toc(&mut self, ui: &mut egui::Ui) {
-        let mut scroll_area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        let mut scroll_area =
+            egui::ScrollArea::both().auto_shrink([false, false]);
 
         if let Some(byte_off) = self.scroll_to_byte_offset.take() {
             let fraction = byte_off as f32 / self.markdown_content.len().max(1) as f32;
@@ -51,7 +52,7 @@ impl MarkdownReaderApp {
     fn show_content_with_toc(&mut self, ui: &mut egui::Ui, scroll_target: Option<usize>) {
         let offsets: Vec<usize> = self.toc.iter().map(|e| e.byte_offset).collect();
 
-        let mut scroll_area = egui::ScrollArea::vertical()
+        let mut scroll_area = egui::ScrollArea::both()
             .auto_shrink([false, false])
             .id_salt("content_scroll");
 
